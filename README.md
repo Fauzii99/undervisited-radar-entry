@@ -27,20 +27,49 @@ projects visits 30 days out:
    first 11 days and then falls to under half its peak is excluded
    entirely (projection × 0.0). In the public practice data, fading spikes
    never broke out (0 of 145).
-4. **30-day projection** — visits plus `level * (1+r)^t`, growing only for
+4. **Late explosion (v3: exclude outright)** — a game with at least 7
+   nonzero days whose last 3 days average more than 4× the 3 days before
+   them is excluded. Picked breakouts never did this in practice (max
+   accel 2.87 over 31 hits); 4 of 20 false-positive picks did.
+5. **30-day projection** — visits plus `level * (1+r)^t`, growing only for
    the first `dur` days (dur = 30 / 21 / 14 by favorites share and session
-   length, the two staying-power signals), then flat.
-5. **Platform-drift gate (v2: dual)** — the week is a no-breakout week
+   length, the two staying-power signals), then flat. A game compounding
+   under 8%/day has its projection discounted toward half (v3: flat
+   growers overstate — the p02 false positive grew at 5%/day, projected
+   97.8k, ended 81.9k).
+
+6. **Platform-drift gate (v2: dual)** — the week is a no-breakout week
    (answer: the empty list) only if established games (≥25,000 visits)
    are falling (last-day / first-day < 0.90) AND all games together are
    also falling (< 1.05). One shaky reading alone can no longer empty the
    list on a hidden breakout week.
-6. **Ranking** — projections ≥ 80,000, best first, at most 10 picks. Only
+7. **Favorites floor (v3)** — games with favorites share under 0.02 are
+   skipped; a game almost nobody favorites has no staying power.
+8. **Ranking** — projections ≥ 80,000, best first, at most 10 picks. Only
    games with at least 7 nonzero days are ranked on trend (younger games
    are noise, not signal — measured: the 5–8 nonzero-day bucket broke out
-   least, 2 of 125). In a viral week (drift ≥ 1.3) a few very young games
+   least, 2 of 125), with one narrow v3 exception: a 5–6 day old game
+   with session ≥ 20 min, favorites share ≥ 0.10 and late-window slope
+   ≥ 1.0 may rank. In a viral week (drift ≥ 1.3) a few very young games
    with one huge day and long sessions may fill the list to 10 as lottery
    picks.
+
+## v3 changes (2026-12-05)
+
+- Late-explosion exclusion (last-3 mean > 4× previous-3 mean, history
+  ≥ 7 days). Cuts 3, 4, 5 scored identically; 4 sits mid-range.
+- Narrow 5–6 day history exception (session ≥ 20, favorites ≥ 0.10,
+  late slope ≥ 1.0).
+- Flat-growth discount: projection scaled toward half below 8%/day.
+  Cuts 0.08 and 0.10 scored identically; 0.08 is narrower.
+- Favorites floor 0.02.
+- Practice (13 cases: ex1 + p01–p12): **13/13 pass, mean 0.747**
+  (v2: 10/13, 0.662; v1: 9/13, 0.612). Runtime median ~47 ms per case,
+  deterministic.
+- Tested and rejected for v3: EV-based list trimming (mean 0.50),
+  lottery picks in quiet weeks (0.71), relative threshold 0.25× top
+  projection (0.67), session floor 8 min (mixed: helps p03/p07,
+  hurts p08/p09).
 
 ## v2 changes (2026-12-05)
 
@@ -49,7 +78,7 @@ projects visits 30 days out:
 - Tested and rejected for v2: list cap by drift (hurts p06), threshold
   70k (dilutes quiet weeks), history bar 5–6 days (much worse).
 - Practice (13 cases: ex1 + p01–p12): **10/13 pass, mean 0.662**
-  (v1: 9/13, 0.612). Runtime median ~51 ms per case, deterministic.
+  (v1: 9/13, 0.612). Runtime median ~43 ms per case, deterministic.
 
 ## Run
 

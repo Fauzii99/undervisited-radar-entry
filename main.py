@@ -5,6 +5,25 @@ Reads one JSON snapshot of Roblox games (total visits, favorites, session
 length, days since release, last 14 daily visits) and writes a ranked
 shortlist of game ids most likely to pass 100,000 visits within 30 days.
 
+v3 (2026-12-05): three more measured levers on top of v2. (1) Late
+explosion: a game whose last 3 days run more than 4x the 3 days before
+them is excluded outright — picked breakouts never did this in practice
+(max accel 2.87 over 31 hits) while 4 of 20 false-positive picks did.
+(2) One narrow exception to the 7-day history bar: a 5-6 day old game
+with session >= 20 min, favorites share >= 0.10 and a late-window slope
+>= 1.0 may rank (measured: 1 breakout in 2 such games across all
+practice cases; the open bar let in only noise). (3) Flat growers are
+discounted: a game compounding under 8%/day has its projection scaled
+toward half, because it rarely reaches 100k in 30 days (measured: the
+p02 false positive grew at 5%/day, projected 97.8k, ended 81.9k).
+(4) Favorites floor: games with favorites share under 0.02 are skipped
+(a game almost nobody favorites has no staying power).
+Measured on the real entry: 13/13 practice cases pass, mean 0.747
+(v2: 10/13, 0.662). Rejected for v3 after measuring: EV-based list
+trimming (mean 0.50), lottery picks in quiet weeks (0.71), relative
+threshold 0.25x top projection (0.67), session floor 8 min (mixed:
+helps p03/p07, hurts p08/p09).
+
 v2 (2026-12-05): faded spikes are excluded outright instead of kept at
 0.3x, and the drift gate needs both the established-games line and the
 all-games line to agree before the list is emptied. Practice: 10/13 pass,
@@ -78,6 +97,19 @@ DRIFT_GATE = 0.90
 ALL_DRIFT_GATE = 1.05
 # Viral-week line for lottery picks.
 VIRAL_DRIFT = 1.3
+# v3: late-explosion line. A game with >= 7 nonzero days whose last 3 days
+# average more than this many times the 3 days before them is excluded:
+# picked breakouts never exceeded 2.87 in practice, 4 of 20 false-positive
+# picks exceeded 4. Cuts 3, 4 and 5 were tested and scored identically,
+# so 4 sits in the middle of the flat region.
+ACCEL_CUT = 4.0
+# v3: flat-growth line. A sustained rate below this gets its projection
+# discounted toward half (see rank). Cuts 0.08 and 0.10 scored identically
+# in practice; 0.08 is the narrower, safer intervention.
+LOW_RATE_CUT = 0.08
+# v3: favorites floor. A game with favorites share below this is skipped:
+# measured to lift p07 (+0.08) and p09 (+0.01) and hurt no case.
+MIN_FAV_RATE = 0.02
 
 
 def loglin_rate(values, xs):
@@ -98,15 +130,13 @@ def loglin_rate(values, xs):
     return sxy / sxx
 
 
-def project(game):
-    """Projected visits 30 days after the snapshot for one eligible game."""
-    daily = game["daily_visits"]
+def sustained_rate(daily):
+    """Sustained growth rate of one game: the minimum of the early-window
+    (days 0-10) and late-window (last 7 days) log-linear slopes, shrunk
+    toward the 0.05 prior by how much history the game has, clamped to
+    [-0.05, 0.20]. Returns (rate, early_slope_or_None)."""
     n = len(daily)
-    if n == 0:
-        return float(game["visits"])
     nz = sum(1 for d in daily if d > 0)
-
-    # --- sustained rate from two windows (early 0-10, late last 7 days) ---
     early_idx = list(range(0, min(11, n)))
     late_idx = list(range(max(0, n - 7), n))
     r1 = None
@@ -126,20 +156,49 @@ def project(game):
     # Shrink towards the prior 0.05 by how much history the game has.
     r = 0.05 + (r - 0.05) * nz / (nz + 4.0)
     r = max(-0.05, min(0.20, r))
+    return r, r1
+
+
+def accel_ratio(daily):
+    """Mean of the last 3 daily visits over the mean of the 3 before them.
+
+    None when the earlier window is empty or the game has fewer than 6
+    days (a young game has no baseline to accelerate from).
+    """
+    if len(daily) < 6:
+        return None
+    prev = sum(daily[-6:-3]) / 3.0
+    if prev <= 0:
+        return None
+    return (sum(daily[-3:]) / 3.0) / prev
+
+
+def project(game):
+    """Projected visits 30 days after the snapshot for one eligible game."""
+    daily = game["daily_visits"]
+    n = len(daily)
+    if n == 0:
+        return float(game["visits"])
+    nz = sum(1 for d in daily if d > 0)
+
+    # --- sustained rate from two windows (early 0-10, late last 7 days) ---
+    r, r1 = sustained_rate(daily)
 
     # --- level: mean of the last 3 days, spike-capped to the early trend ---
     last3 = daily[-3:]
     level = sum(last3) / len(last3)
-    if r1 is not None and len(early_idx) >= 2:
-        ys = [math.log(daily[i] + 1.0) for i in early_idx]
-        mx = sum(early_idx) / len(early_idx)
-        my = sum(ys) / len(ys)
-        intercept = my - r1 * mx
-        trend_last = math.exp(intercept + r1 * (n - 1)) - 1.0
-        if trend_last < 0.0:
-            trend_last = 0.0
-        if level > 3.0 * trend_last:
-            level = trend_last
+    if r1 is not None:
+        early_idx = list(range(0, min(11, n)))
+        if len(early_idx) >= 2:
+            ys = [math.log(daily[i] + 1.0) for i in early_idx]
+            mx = sum(early_idx) / len(early_idx)
+            my = sum(ys) / len(ys)
+            intercept = my - r1 * mx
+            trend_last = math.exp(intercept + r1 * (n - 1)) - 1.0
+            if trend_last < 0.0:
+                trend_last = 0.0
+            if level > 3.0 * trend_last:
+                level = trend_last
 
     # --- fade filter: peaked early, then fell to under half the peak ---
     # v2: excluded outright (multiplier 0.0, was 0.3). Fading spikes never
@@ -214,9 +273,47 @@ def rank(snapshot):
     for game in games:
         if game["visits"] >= ELIGIBLE_MAX:
             continue
-        if sum(1 for d in game["daily_visits"] if d > 0) < MIN_HISTORY_DAYS:
+        daily = game["daily_visits"]
+        nz = sum(1 for d in daily if d > 0)
+        visits = game["visits"]
+        fav_rate = game["favorites"] / visits if visits > 0 else 0.0
+        if nz < MIN_HISTORY_DAYS:
+            # v3: one narrow exception to the history bar. A 5-6 day old
+            # game may rank only with elite staying-power signals
+            # (session >= 20 min, favorites share >= 0.10, late-window
+            # slope >= 1.0). Measured: 1 breakout in 2 such games across
+            # all practice cases; the open bar let in only noise.
+            if nz not in (5, 6):
+                continue
+            late_idx = list(range(max(0, len(daily) - 7), len(daily)))
+            r2 = (loglin_rate([daily[i] for i in late_idx], late_idx)
+                  if len(late_idx) >= 2 else None)
+            if not (game["avg_session_min"] >= 20 and fav_rate >= 0.10
+                    and (r2 or 0) >= 1.0):
+                continue
+        # v3: favorites floor. A game almost nobody favorites has no
+        # staying power (measured: lifts p07 and p09, hurts no case).
+        if fav_rate < MIN_FAV_RATE:
             continue
-        scored.append((project(game), game["id"]))
+        proj = project(game)
+        # v3: late explosion. On a game with enough history to judge, a
+        # last-3-day mean more than 4x the 3 days before it means the game
+        # went vertical in the last 3 days and is not a sustained trend:
+        # picked breakouts never did this in practice (max 2.87 over 31
+        # hits), while 4 of 20 false-positive picks did. Exclude outright.
+        if nz >= MIN_HISTORY_DAYS:
+            acc = accel_ratio(daily)
+            if acc is not None and acc > ACCEL_CUT:
+                continue
+        # v3: flat-growth discount. A game compounding under 8%/day rarely
+        # reaches 100k in 30 days, and its raw projection overstates it
+        # (measured: the p02 false positive grew at 5%/day, projected
+        # 97.8k, ended 81.9k). Scale the projection toward half as the
+        # sustained rate falls below the 8% line.
+        r, _ = sustained_rate(daily)
+        if r < LOW_RATE_CUT:
+            proj = proj * (0.5 + 0.5 * r / LOW_RATE_CUT)
+        scored.append((proj, game["id"]))
     # Best projection first; id breaks ties so the output is deterministic.
     scored.sort(key=lambda item: (-item[0], item[1]))
     ranked = [gid for proj, gid in scored if proj >= THRESHOLD][:10]
