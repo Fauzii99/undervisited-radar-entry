@@ -5,24 +5,43 @@ Reads one JSON snapshot of Roblox games (total visits, favorites, session
 length, days since release, last 14 daily visits) and writes a ranked
 shortlist of game ids most likely to pass 100,000 visits within 30 days.
 
-v3 (2026-12-05): three more measured levers on top of v2. (1) Late
-explosion: a game whose last 3 days run more than 4x the 3 days before
-them is excluded outright — picked breakouts never did this in practice
-(max accel 2.87 over 31 hits) while 4 of 20 false-positive picks did.
-(2) One narrow exception to the 7-day history bar: a 5-6 day old game
-with session >= 20 min, favorites share >= 0.10 and a late-window slope
->= 1.0 may rank (measured: 1 breakout in 2 such games across all
-practice cases; the open bar let in only noise). (3) Flat growers are
-discounted: a game compounding under 8%/day has its projection scaled
-toward half, because it rarely reaches 100k in 30 days (measured: the
-p02 false positive grew at 5%/day, projected 97.8k, ended 81.9k).
-(4) Favorites floor: games with favorites share under 0.02 are skipped
-(a game almost nobody favorites has no staying power).
-Measured on the real entry: 13/13 practice cases pass, mean 0.747
-(v2: 10/13, 0.662). Rejected for v3 after measuring: EV-based list
-trimming (mean 0.50), lottery picks in quiet weeks (0.71), relative
-threshold 0.25x top projection (0.67), session floor 8 min (mixed:
-helps p03/p07, hurts p08/p09).
+v4 (2026-12-05): two small measured levers on top of v3. (1) Threshold
+75k instead of 80k: admits the one near-miss whose projection sat just
+under the line (p06 g43886, 77.1k, a real breakout) and adds nothing
+harmful anywhere else; 70k was re-tested and still dilutes p05 (two
+extra misses push the denominator up), 65k and 78k score lower. (2) The
+ranking score is the projection capped at 200k plus a small staying-power
+tie-break (favorites share x 1000 + session minutes x 10): the cap stops
+one runaway projection from taking rank 1 on level alone (p09 g38835,
+344k projected, 80k actual, favorites share 0.02), and the tie-break
+orders the capped games by staying power instead of by id. Cap 180k,
+200k and 220k score identically; 250k loses the p09 gain (the runaway
+stays on top), the plain cap without the tie-break hurts p07.
+Measured results: see the v4 note at the end of this docstring.
+
+v4 measured (2026-12-05, 13 practice cases): 13/13 pass, mean 0.763
+(v3: 13/13, 0.747; v2: 10/13, 0.662). Per case: ex1 1.000, p01 0.613,
+p02 0.613, p03 0.704, p04 0.509, p05 0.637, p06 0.658, p07 0.788,
+p08 0.870, p09 0.763, p10-p12 1.000. The 0.90 target was NOT reached:
+after measuring every remaining lever, the residual gap is breakouts
+with no signal in the snapshot - lottery launches (nz 1-4, e.g. p01
+g91975, p02 g245, p05 g75490 - the top young game by last-day visits
+is a miss in every quiet case) and flat games that only rise after the
+snapshot (p03 g81621, p06 g22940, p04 g11256). Picking them by any
+tested rule loses more than it gains. Rejected for v4 after measuring:
+rate-decay projection (mean 0.474), filling the list to 10 with
+sub-threshold picks (0.458), EV trimming (0.50), lottery in quiet
+weeks (0.71), relative threshold (0.67), session floor 8 min (0.741),
+MIN_HISTORY_DAYS 8 (pass 12/13), plain cap 200k without the tie-break
+(0.745 - helps p09 but hurts p07), cap 250k/300k (0.738). The v4
+levers are the only two that raised the mean, and both gains are small
+(+0.016 total): threshold 75k (+0.009, one game) and cap+tie-break
+(+0.007 net: p09 +0.125, p07 -0.029). No further measured lever
+remains in the practice data.
+
+v3 (2026-12-05): late-explosion exclusion (accel > 4), narrow nz 5-6
+exception, flat-growth discount, favorites floor 0.02. Practice: 13/13
+pass, mean 0.747 (v2: 10/13, 0.662).
 
 v2 (2026-12-05): faded spikes are excluded outright instead of kept at
 0.3x, and the drift gate needs both the established-games line and the
@@ -47,6 +66,13 @@ Method (measured on the 12 public practice snapshots + ex1):
   * 30-day projection: visits + sum of level * (1+r)^t, with growth only
     for the first `dur` days (dur depends on favorites share and session
     length, the two staying-power signals), then flat.
+  * ranking score (v4): the projection is capped at 200,000 and a small
+    staying-power bonus (favorites share x 1000 + session minutes x 10)
+    is added, so games whose raw projection runs away on level alone are
+    ordered by staying power instead of by id. The bonus is at most ~1500
+    against projections in the tens of thousands, so it only breaks ties
+    near the cap and never reorders the bulk of the list (measured:
+    the bonus alone, without the cap, changes nothing: mean 0.747).
   * platform-drift gate (dual): if established games (visits >= 25,000)
     are falling (total last-day / first-day visits < 0.90) AND all games
     together are also falling (< 1.05), the week is a no-breakout week and
@@ -55,7 +81,7 @@ Method (measured on the 12 public practice snapshots + ex1):
     established drift dips just under 0.90. In practice the dual gate
     behaves identically to the single gate (3/3 no-breakout weeks caught,
     0/9 breakout weeks mis-gated).
-  * ranking: projection >= 80,000, best first, at most 10 picks.
+  * ranking: ranking score >= 75,000, best first, at most 10 picks.
   * history requirement: only games with at least 7 nonzero days are
     ranked on trend. Measured across the 12 practice snapshots, games
     with 5-8 nonzero days had the LOWEST breakout rate of any bucket
@@ -83,11 +109,10 @@ MIN_HISTORY_DAYS = 7
 
 # A game is eligible only below 25,000 visits; a breakout passes 100,000.
 ELIGIBLE_MAX = 25000
-# Projection cut: only games projected to reach at least this many visits
-# in 30 days are ranked (80k leaves headroom below the 100k breakout line).
-# 70k was tested for v2: it lifts p06 (0.28 -> 0.34) but dilutes the quiet
-# weeks p01/p02 (0.39 -> 0.25), net mean 0.647 < 0.662, so 80k stays.
-THRESHOLD = 80000.0
+# Projection cut: only games whose ranking score reaches at least this
+# many visits in 30 days are ranked (v4: 75k, down from 80k - see the v4
+# note above; 70k dilutes p05, 65k and 78k score lower).
+THRESHOLD = 75000.0
 # Drift gate: established-games last-day / first-day below this means a
 # no-breakout week -> empty list (together with ALL_DRIFT_GATE, see rank).
 DRIFT_GATE = 0.90
@@ -110,6 +135,10 @@ LOW_RATE_CUT = 0.08
 # v3: favorites floor. A game with favorites share below this is skipped:
 # measured to lift p07 (+0.08) and p09 (+0.01) and hurt no case.
 MIN_FAV_RATE = 0.02
+# v4: ranking-score cap. A raw projection above this is capped before the
+# staying-power tie-break is added (see project). Cap 180k, 200k and 220k
+# score identically in practice; 250k loses the p09 gain.
+PROJ_CAP = 200000.0
 
 
 def loglin_rate(values, xs):
@@ -174,7 +203,11 @@ def accel_ratio(daily):
 
 
 def project(game):
-    """Projected visits 30 days after the snapshot for one eligible game."""
+    """Ranking score for one eligible game: 30-day projection, capped at
+    PROJ_CAP, plus a small staying-power tie-break (favorites share x 1000
+    + session minutes x 10). The cap stops a runaway projection from
+    taking rank 1 on level alone; the bonus only breaks ties near the cap.
+    """
     daily = game["daily_visits"]
     n = len(daily)
     if n == 0:
@@ -233,7 +266,10 @@ def project(game):
             total += level * (g ** t)
         else:
             total += level * grown
-    return total * mult
+    # v4: cap the projection and add the staying-power tie-break.
+    if visits > 0:
+        return min(total * mult, PROJ_CAP) + fav_rate * 1000.0 + session * 10.0
+    return min(total * mult, PROJ_CAP)
 
 
 def platform_drift(games, only_established=True):
@@ -314,7 +350,7 @@ def rank(snapshot):
         if r < LOW_RATE_CUT:
             proj = proj * (0.5 + 0.5 * r / LOW_RATE_CUT)
         scored.append((proj, game["id"]))
-    # Best projection first; id breaks ties so the output is deterministic.
+    # Best ranking score first; id breaks ties so the output is deterministic.
     scored.sort(key=lambda item: (-item[0], item[1]))
     ranked = [gid for proj, gid in scored if proj >= THRESHOLD][:10]
 

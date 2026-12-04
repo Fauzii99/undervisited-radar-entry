@@ -45,14 +45,39 @@ projects visits 30 days out:
    list on a hidden breakout week.
 7. **Favorites floor (v3)** — games with favorites share under 0.02 are
    skipped; a game almost nobody favorites has no staying power.
-8. **Ranking** — projections ≥ 80,000, best first, at most 10 picks. Only
-   games with at least 7 nonzero days are ranked on trend (younger games
-   are noise, not signal — measured: the 5–8 nonzero-day bucket broke out
-   least, 2 of 125), with one narrow v3 exception: a 5–6 day old game
-   with session ≥ 20 min, favorites share ≥ 0.10 and late-window slope
-   ≥ 1.0 may rank. In a viral week (drift ≥ 1.3) a few very young games
-   with one huge day and long sessions may fill the list to 10 as lottery
-   picks.
+8. **Ranking (v4)** — the ranking score is the projection capped at
+   200,000 plus a small staying-power tie-break (favorites share × 1000
+   + session minutes × 10), ranked best first, at most 10 picks, score
+   ≥ 75,000 (down from 80k in v3). The cap stops one runaway projection
+   from taking rank 1 on level alone (p09 g38835: 344k projected, 80k
+   actual); the tie-break orders the capped games by staying power
+   instead of by id. Only games with at least 7 nonzero days are ranked
+   on trend (younger games are noise, not signal — measured: the 5–8
+   nonzero-day bucket broke out least, 2 of 125), with one narrow v3
+   exception: a 5–6 day old game with session ≥ 20 min, favorites share
+   ≥ 0.10 and late-window slope ≥ 1.0 may rank. In a viral week
+   (drift ≥ 1.3) a few very young games with one huge day and long
+   sessions may fill the list to 10 as lottery picks.
+
+## v4 changes (2026-12-05)
+
+- Threshold 80k → 75k: admits the one near-miss just under the line
+  (p06 g43886, 77.1k, a real breakout); 70k still dilutes p05 (two extra
+  misses), 65k and 78k score lower.
+- Ranking score = projection capped at 200k + staying-power tie-break
+  (favorites × 1000 + session × 10). Cap 180k, 200k, 220k score
+  identically; 250k loses the p09 gain; the plain cap without the
+  tie-break hurts p07 (0.817 → 0.707).
+- Practice (13 cases: ex1 + p01–p12): **13/13 pass, mean 0.763**
+  (v3: 13/13, 0.747; v2: 10/13, 0.662). Runtime median ~47 ms per case,
+  deterministic.
+- The 0.90 target was NOT reached. After measuring every remaining
+  lever, the residual gap is breakouts with no signal in the snapshot:
+  lottery launches (nz 1–4) and flat games that only rise after the
+  snapshot. Tested and rejected for v4: rate-decay projection
+  (mean 0.474), filling the list to 10 with sub-threshold picks (0.458),
+  EV trimming (0.50), lottery in quiet weeks (0.71), relative threshold
+  (0.67), session floor 8 min (0.741), history bar 8 days (pass 12/13).
 
 ## v3 changes (2026-12-05)
 
