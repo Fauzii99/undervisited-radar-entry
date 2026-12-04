@@ -23,18 +23,33 @@ projects visits 30 days out:
 2. **Spike cap** — if the last-3-day level is more than 3× what the
    early-window trend predicts at the last day, the level is capped to
    that trend.
-3. **Fade filter** — a game whose peak sits in the first 11 days and then
-   falls to under half its peak gets its projection multiplied by 0.3.
-   In the public practice data, fading spikes never broke out (0 of 145).
+3. **Fade filter (v2: exclude outright)** — a game whose peak sits in the
+   first 11 days and then falls to under half its peak is excluded
+   entirely (projection × 0.0). In the public practice data, fading spikes
+   never broke out (0 of 145).
 4. **30-day projection** — visits plus `level * (1+r)^t`, growing only for
    the first `dur` days (dur = 30 / 21 / 14 by favorites share and session
    length, the two staying-power signals), then flat.
-5. **Platform-drift gate** — if established games (≥25,000 visits) are
-   falling (last-day / first-day < 0.90), the week is a no-breakout week
-   and the answer is the empty list.
-6. **Ranking** — projections ≥ 80,000, best first, at most 10 picks. In a
-   viral week (drift ≥ 1.3) a few very young games with one huge day and
-   long sessions may fill the list to 10 as lottery picks.
+5. **Platform-drift gate (v2: dual)** — the week is a no-breakout week
+   (answer: the empty list) only if established games (≥25,000 visits)
+   are falling (last-day / first-day < 0.90) AND all games together are
+   also falling (< 1.05). One shaky reading alone can no longer empty the
+   list on a hidden breakout week.
+6. **Ranking** — projections ≥ 80,000, best first, at most 10 picks. Only
+   games with at least 7 nonzero days are ranked on trend (younger games
+   are noise, not signal — measured: the 5–8 nonzero-day bucket broke out
+   least, 2 of 125). In a viral week (drift ≥ 1.3) a few very young games
+   with one huge day and long sessions may fill the list to 10 as lottery
+   picks.
+
+## v2 changes (2026-12-05)
+
+- Fade filter 0.3× → 0.0× (exclude faded spikes outright).
+- Drift gate single → dual (established < 0.90 AND all-game < 1.05).
+- Tested and rejected for v2: list cap by drift (hurts p06), threshold
+  70k (dilutes quiet weeks), history bar 5–6 days (much worse).
+- Practice (13 cases: ex1 + p01–p12): **10/13 pass, mean 0.662**
+  (v1: 9/13, 0.612). Runtime median ~51 ms per case, deterministic.
 
 ## Run
 

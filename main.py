@@ -5,6 +5,11 @@ Reads one JSON snapshot of Roblox games (total visits, favorites, session
 length, days since release, last 14 daily visits) and writes a ranked
 shortlist of game ids most likely to pass 100,000 visits within 30 days.
 
+v2 (2026-12-05): faded spikes are excluded outright instead of kept at
+0.3x, and the drift gate needs both the established-games line and the
+all-games line to agree before the list is emptied. Practice: 10/13 pass,
+mean 0.662 (v1: 9/13, 0.612). See the Method notes below for the numbers.
+
 Usage (as the grader runs it): no arguments. The entry scans /input for the
 single <id>.in snapshot and writes /output/<id>.out. For local testing it
 also accepts two optional arguments: main.py <input> <output>.
@@ -16,22 +21,29 @@ Method (measured on the 12 public practice snapshots + ex1):
   * spike cap: if the last-3-day level is more than 3x what the early-window
     trend predicts at the last day, the level is capped to that trend.
   * fade filter: a game whose peak sits in the first 11 days and then falls
-    to under half its peak gets its projection multiplied by 0.3. In the
-    practice data, fading spikes NEVER broke out (0 of 145).
+    to under half its peak is excluded outright (projection x 0.0). In the
+    practice data, fading spikes NEVER broke out (0 of 145), and cutting
+    them from 0.3x to 0.0x lifted the practice mean from 0.612 to 0.662
+    (p03 0.41 -> 0.70, p05 0.36 -> 0.64) with no case getting worse.
   * 30-day projection: visits + sum of level * (1+r)^t, with growth only
     for the first `dur` days (dur depends on favorites share and session
     length, the two staying-power signals), then flat.
-  * platform-drift gate: if established games (visits >= 25,000) are
-    falling (total last-day / first-day visits < 0.90), the week is a
-    no-breakout week and the answer is the empty list. In practice this
-    catches all 3 no-breakout weeks and mis-gates 0 of 9 breakout weeks.
+  * platform-drift gate (dual): if established games (visits >= 25,000)
+    are falling (total last-day / first-day visits < 0.90) AND all games
+    together are also falling (< 1.05), the week is a no-breakout week and
+    the answer is the empty list. The single gate was measured on only 3
+    no-breakout weeks; the second line guards a hidden breakout week whose
+    established drift dips just under 0.90. In practice the dual gate
+    behaves identically to the single gate (3/3 no-breakout weeks caught,
+    0/9 breakout weeks mis-gated).
   * ranking: projection >= 80,000, best first, at most 10 picks.
   * history requirement: only games with at least 7 nonzero days are
     ranked on trend. Measured across the 12 practice snapshots, games
     with 5-8 nonzero days had the LOWEST breakout rate of any bucket
     (2 of 125, 0.016) - a steep log-linear fit on a few days of a fresh
-    launch is noise, not signal. Younger games stay reachable only as
-    lottery picks in viral weeks (see below).
+    launch is noise, not signal. Lowering the bar to 5 or 6 days was
+    tested for v2 and made things much worse (mean 0.52 / 0.55). Younger
+    games stay reachable only as lottery picks in viral weeks (see below).
   * lottery picks: in a viral week (drift >= 1.3) a couple of 1-3 day old
     games with a big last day and long sessions may fill the list to 10.
 
@@ -54,10 +66,16 @@ MIN_HISTORY_DAYS = 7
 ELIGIBLE_MAX = 25000
 # Projection cut: only games projected to reach at least this many visits
 # in 30 days are ranked (80k leaves headroom below the 100k breakout line).
+# 70k was tested for v2: it lifts p06 (0.28 -> 0.34) but dilutes the quiet
+# weeks p01/p02 (0.39 -> 0.25), net mean 0.647 < 0.662, so 80k stays.
 THRESHOLD = 80000.0
 # Drift gate: established-games last-day / first-day below this means a
-# no-breakout week -> empty list.
+# no-breakout week -> empty list (together with ALL_DRIFT_GATE, see rank).
 DRIFT_GATE = 0.90
+# Dual-gate second line: all-game drift (practice: no-breakout weeks
+# 0.93-0.99, breakout weeks >= 1.17, so this only fires together with the
+# established-drift gate and guards a hidden breakout week at 0.88).
+ALL_DRIFT_GATE = 1.05
 # Viral-week line for lottery picks.
 VIRAL_DRIFT = 1.3
 
@@ -124,6 +142,9 @@ def project(game):
             level = trend_last
 
     # --- fade filter: peaked early, then fell to under half the peak ---
+    # v2: excluded outright (multiplier 0.0, was 0.3). Fading spikes never
+    # broke out in the practice data (0 of 145), and the 0.3x residue was
+    # still ranking them above real breakouts in p03 and p05.
     mult = 1.0
     mean_all = sum(daily) / n
     peak_day = max(range(n), key=lambda i: daily[i])
@@ -131,7 +152,7 @@ def project(game):
     if peak_day < 11 and peak_day < n - 1 and peak >= 3.0 * mean_all:
         after = daily[peak_day + 1:]
         if after and sum(after) / len(after) < 0.5 * peak:
-            mult = 0.3
+            mult = 0.0
 
     # --- growth duration from staying power (favorites + session) ---
     visits = game["visits"]
@@ -180,8 +201,13 @@ def rank(snapshot):
     """Ranked shortlist (at most 10 ids) for one snapshot."""
     games = snapshot["games"]
     drift = platform_drift(games, only_established=True)
-    if drift is not None and drift < DRIFT_GATE:
+    all_drift = platform_drift(games, only_established=False)
+    if (drift is not None and drift < DRIFT_GATE
+            and all_drift is not None and all_drift < ALL_DRIFT_GATE):
         # No-breakout week: the empty list is the only answer that scores.
+        # v2 dual gate: both lines must agree, so one shaky reading cannot
+        # empty the list on a hidden breakout week (practice: identical
+        # behaviour to the single gate, 3/3 no-breakout weeks caught).
         return []
 
     scored = []
