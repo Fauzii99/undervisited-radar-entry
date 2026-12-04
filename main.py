@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Undervisited Radar: rank the next Roblox breakout.
+
+Reads one JSON snapshot of Roblox games (total visits, favorites, session
+length, days since release, last 14 daily visits) and writes a ranked
+shortlist of game ids most likely to pass 100,000 visits within 30 days.
+
+Usage (as the grader runs it): no arguments. The entry scans /input for the
+single <id>.in snapshot and writes /output/<id>.out. For local testing it
+also accepts two optional arguments: main.py <input> <output>.
+
+Method (measured on the 12 public practice snapshots):
+  * sustained growth rate: log-linear fit of log(daily+1) on two windows
+    (early days 0-10, late days 7-13); the sustained rate is the MINIMUM of
+    the two, so a one-day spike that was flat before cannot fake growth.
+  * spike cap: if the last-3-day level is more than 3x what the early-window
+    trend predicts at the last day, the level is capped to that trend.
+  * fade filter: a game whose peak sits in the first 11 days and then falls
+    to under half its peak gets its projection multiplied by 0.3. In the
+    practice data, fading spikes NEVER broke out (0 of 145).
+  * 30-day projection: visits + sum of level * (1+r)^t, with growth only
+    for the first `dur` days (dur depends on favorites share and session
+    length, the two staying-power signals), then flat.
+  * platform-drift gate: if established games (visits >= 25,000) are
+    falling (total last-day / first-day visits < 0.90), the week is a
+    no-breakout week and the answer is the empty list. In practice this
+    catches all 3 no-breakout weeks and mis-gates 0 of 9 breakout weeks.
+  * ranking: projection >= 80,000, best first, at most 10 picks.
+  * history requirement: only games with at least 7 nonzero days are
+    ranked on trend. Measured across the 12 practice snapshots, games
+    with 5-8 nonzero days had the LOWEST breakout rate of any bucket
+    (2 of 125, 0.016) - a steep log-linear fit on a few days of a fresh
+    launch is noise, not signal. Younger games stay reachable only as
+    lottery picks in viral weeks (see below).
+  * lottery picks: in a viral week (drift >= 1.3) a couple of 1-3 day old
+    games with a big last day and long sessions may fill the list to 10.
+
+Deterministic: no randomness anywhere; ties break on game id, so two runs
+write byte-identical output. Standard library only.
+"""
+
+import glob
+import json
+import math
+import os
+import sys
+
+# A game needs at least this many nonzero days before its trend can be
+# ranked: fewer than 7 days of history is a launch spike, not a trend
+# (measured: the 5-8 nonzero-day bucket broke out least, 2 of 125).
+MIN_HISTORY_DAYS = 7
+
+# A game is eligible only below 25,000 visits; a breakout passes 100,000.
+ELIGIBLE_MAX = 25000
+# Projection cut: only games projected to reach at least this many visits
+# in 30 days are ranked (80k leaves headroom below the 100k breakout line).
+THRESHOLD = 80000.0
+# Drift gate: established-games last-day / first-day below this means a
+# no-breakout week -> empty list.
+DRIFT_GATE = 0.90
+# Viral-week line for lottery picks.
+VIRAL_DRIFT = 1.3
+
+
+def loglin_rate(values, xs):
+    """Slope of least-squares fit of log(value+1) against day index.
+
+    Returns None when the window has fewer than 2 points (no slope).
+    """
+    n = len(xs)
+    if n < 2:
+        return None
+    ys = [math.log(v + 1.0) for v in values]
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    sxx = sum((x - mx) ** 2 for x in xs)
+    if sxx == 0:
+        return None
+    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    return sxy / sxx
+
+
+def project(game):
+    """Projected visits 30 days after the snapshot for one eligible game."""
+    daily = game["daily_visits"]
+    n = len(daily)
+    if n == 0:
+        return float(game["visits"])
+    nz = sum(1 for d in daily if d > 0)
+
+    # --- sustained rate from two windows (early 0-10, late last 7 days) ---
+    early_idx = list(range(0, min(11, n)))
+    late_idx = list(range(max(0, n - 7), n))
+    r1 = None
+    r2 = None
+    if len(early_idx) >= 3:
+        r1 = loglin_rate([daily[i] for i in early_idx], early_idx)
+    if len(late_idx) >= 2:
+        r2 = loglin_rate([daily[i] for i in late_idx], late_idx)
+    if r1 is not None and r2 is not None:
+        r = min(r1, r2)
+    elif r1 is not None:
+        r = r1
+    elif r2 is not None:
+        r = r2
+    else:
+        r = 0.05
+    # Shrink towards the prior 0.05 by how much history the game has.
+    r = 0.05 + (r - 0.05) * nz / (nz + 4.0)
+    r = max(-0.05, min(0.20, r))
+
+    # --- level: mean of the last 3 days, spike-capped to the early trend ---
+    last3 = daily[-3:]
+    level = sum(last3) / len(last3)
+    if r1 is not None and len(early_idx) >= 2:
+        ys = [math.log(daily[i] + 1.0) for i in early_idx]
+        mx = sum(early_idx) / len(early_idx)
+        my = sum(ys) / len(ys)
+        intercept = my - r1 * mx
+        trend_last = math.exp(intercept + r1 * (n - 1)) - 1.0
+        if trend_last < 0.0:
+            trend_last = 0.0
+        if level > 3.0 * trend_last:
+            level = trend_last
+
+    # --- fade filter: peaked early, then fell to under half the peak ---
+    mult = 1.0
+    mean_all = sum(daily) / n
+    peak_day = max(range(n), key=lambda i: daily[i])
+    peak = daily[peak_day]
+    if peak_day < 11 and peak_day < n - 1 and peak >= 3.0 * mean_all:
+        after = daily[peak_day + 1:]
+        if after and sum(after) / len(after) < 0.5 * peak:
+            mult = 0.3
+
+    # --- growth duration from staying power (favorites + session) ---
+    visits = game["visits"]
+    fav_rate = game["favorites"] / visits if visits > 0 else 0.0
+    session = game["avg_session_min"]
+    if fav_rate >= 0.07 and session >= 16:
+        dur = 30
+    elif fav_rate >= 0.05 and session >= 13:
+        dur = 21
+    else:
+        dur = 14
+
+    # --- 30-day projection: growth for `dur` days, then flat ---
+    total = float(visits)
+    g = 1.0 + r
+    grown = g ** dur
+    for t in range(1, 31):
+        if t <= dur:
+            total += level * (g ** t)
+        else:
+            total += level * grown
+    return total * mult
+
+
+def platform_drift(games, only_established=True):
+    """Total last-day / first-day visits; established games if asked.
+
+    Returns None when there is nothing to compare against.
+    """
+    num = 0.0
+    den = 0.0
+    for game in games:
+        if only_established and game["visits"] < ELIGIBLE_MAX:
+            continue
+        daily = game["daily_visits"]
+        if not daily:
+            continue
+        den += daily[0]
+        num += daily[-1]
+    if den <= 0:
+        return None
+    return num / den
+
+
+def rank(snapshot):
+    """Ranked shortlist (at most 10 ids) for one snapshot."""
+    games = snapshot["games"]
+    drift = platform_drift(games, only_established=True)
+    if drift is not None and drift < DRIFT_GATE:
+        # No-breakout week: the empty list is the only answer that scores.
+        return []
+
+    scored = []
+    for game in games:
+        if game["visits"] >= ELIGIBLE_MAX:
+            continue
+        if sum(1 for d in game["daily_visits"] if d > 0) < MIN_HISTORY_DAYS:
+            continue
+        scored.append((project(game), game["id"]))
+    # Best projection first; id breaks ties so the output is deterministic.
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    ranked = [gid for proj, gid in scored if proj >= THRESHOLD][:10]
+
+    # Lottery picks: only in a viral week, fill the list to 10 with very
+    # young games that had one huge day and long sessions.
+    if drift is not None and drift >= VIRAL_DRIFT and len(ranked) < 10:
+        picked = set(ranked)
+        by_id = {game["id"]: game for game in games}
+        cands = []
+        for game in games:
+            if game["visits"] >= ELIGIBLE_MAX:
+                continue
+            if game["id"] in picked:
+                continue
+            if game["days_since_release"] > 3:
+                continue
+            daily = game["daily_visits"]
+            if not daily or daily[-1] < 500:
+                continue
+            if sum(1 for d in daily if d > 0) > 2:
+                continue
+            if game["avg_session_min"] < 18:
+                continue
+            cands.append(game)
+        cands.sort(key=lambda game: (-game["daily_visits"][-1], game["id"]))
+        for game in cands:
+            if len(ranked) >= 10:
+                break
+            ranked.append(game["id"])
+            picked.add(game["id"])
+    return ranked
+
+
+def main(argv):
+    if len(argv) >= 3:
+        in_path, out_path = argv[1], argv[2]
+    else:
+        ins = sorted(glob.glob("/input/*.in"))
+        if not ins:
+            sys.stderr.write("no snapshot found in /input\n")
+            return 1
+        in_path = ins[0]
+        case_id = os.path.splitext(os.path.basename(in_path))[0]
+        out_path = "/output/%s.out" % case_id
+    with open(in_path, "r", encoding="utf-8") as f:
+        snapshot = json.load(f)
+    ranked = rank(snapshot)
+    out_dir = os.path.dirname(out_path)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"ranked": ranked}) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
