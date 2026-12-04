@@ -9,7 +9,7 @@ Usage (as the grader runs it): no arguments. The entry scans /input for the
 single <id>.in snapshot and writes /output/<id>.out. For local testing it
 also accepts two optional arguments: main.py <input> <output>.
 
-Method (measured on the 12 public practice snapshots):
+Method (measured on the 12 public practice snapshots + ex1):
   * sustained growth rate: log-linear fit of log(daily+1) on two windows
     (early days 0-10, late days 7-13); the sustained rate is the MINIMUM of
     the two, so a one-day spike that was flat before cannot fake growth.
@@ -199,7 +199,6 @@ def rank(snapshot):
     # young games that had one huge day and long sessions.
     if drift is not None and drift >= VIRAL_DRIFT and len(ranked) < 10:
         picked = set(ranked)
-        by_id = {game["id"]: game for game in games}
         cands = []
         for game in games:
             if game["visits"] >= ELIGIBLE_MAX:
