@@ -45,19 +45,51 @@ projects visits 30 days out:
    list on a hidden breakout week.
 7. **Favorites floor (v3)** — games with favorites share under 0.02 are
    skipped; a game almost nobody favorites has no staying power.
-8. **Ranking (v4)** — the ranking score is the projection capped at
+8. **Ranking (v4, v5)** — the ranking score is the projection capped at
    200,000 plus a small staying-power tie-break (favorites share × 1000
    + session minutes × 10), ranked best first, at most 10 picks, score
-   ≥ 75,000 (down from 80k in v3). The cap stops one runaway projection
-   from taking rank 1 on level alone (p09 g38835: 344k projected, 80k
-   actual); the tie-break orders the capped games by staying power
-   instead of by id. Only games with at least 7 nonzero days are ranked
-   on trend (younger games are noise, not signal — measured: the 5–8
-   nonzero-day bucket broke out least, 2 of 125), with one narrow v3
-   exception: a 5–6 day old game with session ≥ 20 min, favorites share
-   ≥ 0.10 and late-window slope ≥ 1.0 may rank. In a viral week
-   (drift ≥ 1.3) a few very young games with one huge day and long
-   sessions may fill the list to 10 as lottery picks.
+   ≥ 75,000 (down from 80k in v3; v5: 70,000 in normal weeks only — see
+   the v5 section). The cap stops one runaway projection from taking
+   rank 1 on level alone (p09 g38835: 344k projected, 80k actual); the
+   tie-break orders the capped games by staying power instead of by id.
+   Only games with at least 7 nonzero days are ranked on trend (younger
+   games are noise, not signal — measured: the 5–8 nonzero-day bucket
+   broke out least, 2 of 125), with one narrow v3 exception: a 5–6 day
+   old game with session ≥ 20 min, favorites share ≥ 0.10 and
+   late-window slope ≥ 1.0 may rank. In a viral week (drift ≥ 1.3) a few
+   very young games with one huge day and long sessions may fill the list
+   to 10 as lottery picks, and (v5) when the list is already full the
+   bottom slot is displaced by the best very young game with session
+   ≥ 18 min and favorites share ≥ 0.05.
+
+## v5 changes (2026-12-05)
+
+- Normal-week threshold 75k → 70k: in a normal week (established drift
+  1.0–1.3) the 70k line admits the near-miss just under 75k (p04 g93851,
+  72.8k, a real breakout). Measured p04 +0.13, p05 −0.09 (two extra misses
+  inflate the denominator in a low-breakout week), net +0.004. Quiet and
+  viral weeks keep 75k (quiet 60k changes nothing, viral 60k hurts p07).
+- Viral-week displacement: when the list is already full (10 picks) the
+  bottom slot is replaced by the best very young game (nz ≤ 4, session
+  ≥ 18 min, favorites share ≥ 0.05, ordered by last-day visits). Young
+  games break out far more often in viral weeks (11 of 83) than in quiet
+  weeks (1 of 132), so the lottery ticket is worth the bottom slot only
+  there. Measured p09 +0.06, p07/p08 unchanged, net +0.005. Displacing
+  two slots hurts p07; session ≥ 16 instead of 18 hurts p07.
+- Practice (13 cases: ex1 + p01–p12): **13/13 pass, mean 0.772**
+  (v4: 13/13, 0.763; v3: 13/13, 0.747). Runtime median ~51 ms per case,
+  deterministic. No-breakout weeks still 3/3, ex1 still 1.000.
+- Both v5 levers are small and each rests on one case — the honest read
+  is a +0.009 measured edge, not a breakthrough. Tested and rejected for
+  v5: calibrated-P ranking by (rate, level) bins (0.585 in-sample, 0.542
+  leave-one-case-out — the 30-day projection ranks better than coarse P
+  bins), EV pick-count with calibrated P (0.528 LOCO, breaks ex1),
+  full-14-day single-fit rate (0.528, 8/13 pass), Theil-Sen median-slope
+  rate (0.725), max/med filter ≥ 1.5 (0.732), level/visits multiplier
+  (0.755), nz-bucket multiplier (0.763 at best), cap 150k (0.742, 12/13
+  pass), nz=4 exception with the v3 bar (zero candidates). The nz=4
+  "high-rate" pattern is not a signal: the five nz=4 hits sit at
+  r 0.145–0.166 while 28 misses sit above them at r 0.167–0.200.
 
 ## v4 changes (2026-12-05)
 

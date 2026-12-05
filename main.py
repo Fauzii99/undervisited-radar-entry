@@ -5,6 +5,25 @@ Reads one JSON snapshot of Roblox games (total visits, favorites, session
 length, days since release, last 14 daily visits) and writes a ranked
 shortlist of game ids most likely to pass 100,000 visits within 30 days.
 
+v5 (2026-12-05): two small measured levers on top of v4, both single-case
+gains that stack (+0.009 total, 13/13 pass, mean 0.772). (1) Normal-week
+threshold 70k instead of 75k: in a normal week (established drift 1.0-1.3)
+the 70k line admits the near-miss just under 75k (p04 g93851, 72.8k, a real
+breakout); measured p04 +0.13, p05 -0.09 (two extra misses inflate the
+denominator in a low-breakout week), net +0.004. Quiet weeks keep 75k
+(60k changes nothing there) and viral weeks keep 75k (60k hurts p07).
+(2) Viral-week displacement: when the list is full (10 picks) the weakest
+pick is replaced by the best very young game (nz <= 4, session >= 18 min,
+favorites share >= 0.05, ordered by last-day visits). Young games break out
+far more often in viral weeks (11 of 83, 0.133) than in quiet weeks (1 of
+132, 0.008), so the lottery ticket is worth the bottom slot only there;
+measured p09 +0.06, p07/p08 unchanged, net +0.005. Displacing two slots
+hurts p07; session >= 16 instead of 18 hurts p07; ordering by level
+instead of last-day loses the p09 gain. Both levers are small and each
+rests on one case - see the v5 note at the end of this docstring. The
+dual drift gate is untouched, so the three no-breakout weeks still score
+1.000 and ex1 stays 1.000.
+
 v4 (2026-12-05): two small measured levers on top of v3. (1) Threshold
 75k instead of 80k: admits the one near-miss whose projection sat just
 under the line (p06 g43886, 77.1k, a real breakout) and adds nothing
@@ -36,8 +55,30 @@ MIN_HISTORY_DAYS 8 (pass 12/13), plain cap 200k without the tie-break
 (0.745 - helps p09 but hurts p07), cap 250k/300k (0.738). The v4
 levers are the only two that raised the mean, and both gains are small
 (+0.016 total): threshold 75k (+0.009, one game) and cap+tie-break
-(+0.007 net: p09 +0.125, p07 -0.029). No further measured lever
-remains in the practice data.
+(+0.007 net: p09 +0.125, p07 -0.029).
+
+v5 measured (2026-12-05, 13 practice cases): 13/13 pass, mean 0.772
+(v4: 13/13, 0.763). Per case: ex1 1.000, p01 0.613, p02 0.613, p03 0.704,
+p04 0.638, p05 0.551, p06 0.658, p07 0.788, p08 0.870, p09 0.827,
+p10-p12 1.000. The two v5 levers (+0.009) are each a single-case gain:
+normal-week 70k (p04 +0.13, p05 -0.09) and viral displacement (p09 +0.06,
+p07/p08 neutral). Rejected for v5 after measuring: per-week-type
+thresholds other than normal-70k (quiet 60k identical, normal 60k 0.759,
+viral 60k 0.758), full-14-day single-fit rate (0.528, 8/13 pass - the
+min(r1,r2) sustained rate is essential), Theil-Sen median-slope rate
+(0.725), calibrated-P ranking by (rate, level) bins (0.585 in-sample,
+0.542 leave-one-case-out - the 30-day projection ranks better than coarse
+P bins), EV pick-count with calibrated P (0.528 LOCO, breaks ex1),
+max/med filter >= 1.5 (0.732), level/visits multiplier (0.755), nz-bucket
+multiplier (0.763 at best), cap 150k (0.742, 12/13 pass), nz=4 exception
+with the v3 bar (zero candidates - no nz=4 game reaches late slope 1.0).
+The nz=4 "high-rate" pattern is not a signal: the five nz=4 hits sit at
+r 0.145-0.166 while 28 misses sit above them at r 0.167-0.200. Young-game
+lottery stays a lottery: quiet weeks 1 hit in 132 young games, normal 6
+in 151, viral 11 in 83 - only the viral displacement above is worth a
+slot. The residual gap is still breakouts with no signal in the snapshot
+(lottery launches nz 1-4 and flat games that only rise afterwards); 0.772
+is the new measured ceiling, not a step toward 0.90.
 
 v3 (2026-12-05): late-explosion exclusion (accel > 4), narrow nz 5-6
 exception, flat-growth discount, favorites floor 0.02. Practice: 13/13
@@ -113,6 +154,11 @@ ELIGIBLE_MAX = 25000
 # many visits in 30 days are ranked (v4: 75k, down from 80k - see the v4
 # note above; 70k dilutes p05, 65k and 78k score lower).
 THRESHOLD = 75000.0
+# v5: normal-week cut. In a normal week (established drift 1.0-1.3) the
+# line drops to 70k: it admits the p04 near-miss at 72.8k (a real
+# breakout) and costs p05 two extra misses; net +0.004. Quiet and viral
+# weeks keep 75k.
+THRESHOLD_NORMAL = 70000.0
 # Drift gate: established-games last-day / first-day below this means a
 # no-breakout week -> empty list (together with ALL_DRIFT_GATE, see rank).
 DRIFT_GATE = 0.90
@@ -352,7 +398,13 @@ def rank(snapshot):
         scored.append((proj, game["id"]))
     # Best ranking score first; id breaks ties so the output is deterministic.
     scored.sort(key=lambda item: (-item[0], item[1]))
-    ranked = [gid for proj, gid in scored if proj >= THRESHOLD][:10]
+    # v5: normal-week line is 70k (see THRESHOLD_NORMAL); quiet and viral
+    # weeks keep 75k. The drift used here is the established-games drift
+    # computed at the top of rank().
+    thresh = (THRESHOLD_NORMAL
+              if (drift is not None and 1.0 <= drift < VIRAL_DRIFT)
+              else THRESHOLD)
+    ranked = [gid for proj, gid in scored if proj >= thresh][:10]
 
     # Lottery picks: only in a viral week, fill the list to 10 with very
     # young games that had one huge day and long sessions.
@@ -380,6 +432,33 @@ def rank(snapshot):
                 break
             ranked.append(game["id"])
             picked.add(game["id"])
+
+    # v5: viral-week displacement. When the list is already full, the
+    # bottom slot is the weakest pick; in a viral week a very young game
+    # with elite staying power (session >= 18 min, favorites share >=
+    # 0.05) is a better lottery ticket there (young breakout rate 0.133
+    # viral vs 0.008 quiet). Only the bottom slot moves: displacing two
+    # hurts p07, session >= 16 instead of 18 hurts p07, and ordering by
+    # level instead of last-day visits loses the p09 gain. Measured
+    # +0.005 (p09 +0.06, p07/p08 unchanged).
+    if drift is not None and drift >= VIRAL_DRIFT and len(ranked) == 10:
+        picked = set(ranked)
+        young = []
+        for game in games:
+            if game["visits"] >= ELIGIBLE_MAX or game["id"] in picked:
+                continue
+            daily = game["daily_visits"]
+            if not daily or sum(1 for d in daily if d > 0) > 4:
+                continue
+            fav_rate = (game["favorites"] / game["visits"]
+                        if game["visits"] > 0 else 0.0)
+            if game["avg_session_min"] < 18.0 or fav_rate < 0.05:
+                continue
+            young.append(game)
+        if young:
+            young.sort(key=lambda game: (-game["daily_visits"][-1],
+                                         game["id"]))
+            ranked[-1] = young[0]["id"]
     return ranked
 
 
