@@ -5,6 +5,21 @@ Reads one JSON snapshot of Roblox games (total visits, favorites, session
 length, days since release, last 14 daily visits) and writes a ranked
 shortlist of game ids most likely to pass 100,000 visits within 30 days.
 
+v6 (2026-12-05): two small measured levers on top of v5 (+0.010 total,
+13/13 pass, mean 0.782). (1) Favorites floor 0.02 -> 0.03: the p05
+dilution at the 70k normal-week line was two low-favorites misses, and
+the floor removes them without losing any hit (p05 +0.084, p09 +0.019,
+no case worse; the floor is flat at 0.028-0.032, and leave-one-case-out
+keeps +0.003 over v5, so the lever survives held-out cases). (2) Young
+games released under 10 days ago have their projection x0.7: among
+high-projection candidates the under-10-day games are the noisiest
+trends, and the demotion lets one extra real breakout in (p04 +0.015,
+p06 +0.006, no case worse; the gain holds in every leave-one-case-out
+fold). Age as a hard filter was measured first and is a no-op: zero
+breakouts in 868 eligible games older than 60 days, but no old game
+reaches the threshold anyway, so no age filter is applied. See the v6
+note at the end of this docstring for the full measured record.
+
 v5 (2026-12-05): two small measured levers on top of v4, both single-case
 gains that stack (+0.009 total, 13/13 pass, mean 0.772). (1) Normal-week
 threshold 70k instead of 75k: in a normal week (established drift 1.0-1.3)
@@ -79,6 +94,32 @@ in 151, viral 11 in 83 - only the viral displacement above is worth a
 slot. The residual gap is still breakouts with no signal in the snapshot
 (lottery launches nz 1-4 and flat games that only rise afterwards); 0.772
 is the new measured ceiling, not a step toward 0.90.
+
+v6 measured (2026-12-05, 13 practice cases): 13/13 pass, mean 0.782
+(v5: 13/13, 0.772). Per case: ex1 1.000, p01 0.613, p02 0.613, p03 0.704,
+p04 0.655, p05 0.637, p06 0.665, p07 0.788, p08 0.870, p09 0.845,
+p10-p12 1.000. The two v6 levers (+0.010) are the favorites floor
+0.02 -> 0.03 (+0.009: p05 +0.084, p09 +0.019) and the under-10-day
+projection demotion x0.7 (+0.001: p04 +0.015, p06 +0.006). Both survive
+leave-one-case-out (fav floor LOCO 0.775 vs v5 0.772; young demotion
+helps in all 12 folds). Rejected for v6 after measuring: age as a hard
+filter (45/60/90 days: no change at all - zero breakouts in 868 eligible
+games older than 60 days, but no old game reaches the threshold anyway),
+young demotion under-15-days (0.761) or x0.5 (0.743), fav floor 0.015
+(0.773), 0.035 (0.770), 0.04 (0.758), 0.05 (0.702, 12/13 pass), viral
+threshold 65k-80k (no change - viral lists are already full at 10, so
+the threshold never binds there), normal threshold 74k (0.761, loses
+p04) and 75k (0.768), multiplicative staying power on the projection
+(0.707-0.763 - the additive tie-break is better; multiplication reorders
+the bulk of the list), percentile thresholds (no change to 0.90, hurts
+at 0.95), Borda rank aggregation of sustained/median/late-only rates
+(0.751 three-way, 0.740, 0.766 - the median-rate variant is noisy and
+drags the ranking down), joint grid over fav floor x cap x tie-break
+(best cell is fav 0.03 + cap 200k + the v4 tie-break, i.e. the v6
+choice; cap 150k hurts, cap 250k ties 200k). The residual gap is still
+breakouts with no signal in the snapshot (lottery launches nz 1-4 and
+flat games that only rise afterwards); 0.782 is the new measured
+ceiling, and the user asked to keep pushing the mean.
 
 v3 (2026-12-05): late-explosion exclusion (accel > 4), narrow nz 5-6
 exception, flat-growth discount, favorites floor 0.02. Practice: 13/13
@@ -178,9 +219,13 @@ ACCEL_CUT = 4.0
 # discounted toward half (see rank). Cuts 0.08 and 0.10 scored identically
 # in practice; 0.08 is the narrower, safer intervention.
 LOW_RATE_CUT = 0.08
-# v3: favorites floor. A game with favorites share below this is skipped:
-# measured to lift p07 (+0.08) and p09 (+0.01) and hurt no case.
-MIN_FAV_RATE = 0.02
+# v6: favorites floor. A game with favorites share below this is skipped:
+# measured to lift p07 (+0.08) and p09 (+0.01) at 0.02 in v3; raised to
+# 0.03 in v6 because the p05 dilution at the 70k line was two low-favorites
+# misses (p05 +0.084, p09 +0.019, no case worse; flat at 0.028-0.032,
+# leave-one-case-out keeps +0.003 over v5). At 0.035 it starts hurting
+# p07/p08; at 0.05 a case drops below the bar.
+MIN_FAV_RATE = 0.03
 # v4: ranking-score cap. A raw projection above this is capped before the
 # staying-power tie-break is added (see project). Cap 180k, 200k and 220k
 # score identically in practice; 250k loses the p09 gain.
@@ -395,6 +440,14 @@ def rank(snapshot):
         r, _ = sustained_rate(daily)
         if r < LOW_RATE_CUT:
             proj = proj * (0.5 + 0.5 * r / LOW_RATE_CUT)
+        # v6: young-age demotion. A game released under 10 days ago has
+        # its projection scaled by 0.7: among high-projection candidates
+        # the under-10-day trends are the noisiest, and the demotion lets
+        # one extra real breakout into p04/p06 (measured p04 +0.015,
+        # p06 +0.006, no case worse, holds in every leave-one-case-out
+        # fold). Stronger demotions (x0.5, or under-15-days) hurt p03/p07.
+        if game["days_since_release"] < 10:
+            proj = proj * 0.7
         scored.append((proj, game["id"]))
     # Best ranking score first; id breaks ties so the output is deterministic.
     scored.sort(key=lambda item: (-item[0], item[1]))

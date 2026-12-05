@@ -43,9 +43,11 @@ projects visits 30 days out:
    are falling (last-day / first-day < 0.90) AND all games together are
    also falling (< 1.05). One shaky reading alone can no longer empty the
    list on a hidden breakout week.
-7. **Favorites floor (v3)** — games with favorites share under 0.02 are
-   skipped; a game almost nobody favorites has no staying power.
-8. **Ranking (v4, v5)** — the ranking score is the projection capped at
+7. **Favorites floor (v3, raised to 0.03 in v6)** — games with favorites
+   share under 0.03 are skipped; a game almost nobody favorites has no
+   staying power. The v6 raise removes the two low-favorites misses that
+   diluted p05 at the 70k line.
+8. **Ranking (v4, v5, v6)** — the ranking score is the projection capped at
    200,000 plus a small staying-power tie-break (favorites share × 1000
    + session minutes × 10), ranked best first, at most 10 picks, score
    ≥ 75,000 (down from 80k in v3; v5: 70,000 in normal weeks only — see
@@ -61,6 +63,38 @@ projects visits 30 days out:
    to 10 as lottery picks, and (v5) when the list is already full the
    bottom slot is displaced by the best very young game with session
    ≥ 18 min and favorites share ≥ 0.05.
+
+## v6 changes (2026-12-05)
+
+- Favorites floor 0.02 → 0.03: the p05 dilution at the 70k normal-week
+  line was two low-favorites misses, and the floor removes them without
+  losing any hit. Measured p05 +0.084, p09 +0.019, no case worse; the
+  floor is flat at 0.028–0.032, and leave-one-case-out keeps +0.003 over
+  v5, so the lever survives held-out cases. At 0.035 it starts hurting
+  p07/p08; at 0.05 a case drops below the bar.
+- Young-age demotion: a game released under 10 days ago has its
+  projection ×0.7 — among high-projection candidates the under-10-day
+  trends are the noisiest. Measured p04 +0.015, p06 +0.006, no case
+  worse; the gain holds in every leave-one-case-out fold. Stronger
+  demotions (×0.5, or under-15-days) hurt p03/p07.
+- Practice (13 cases: ex1 + p01–p12): **13/13 pass, mean 0.782**
+  (v5: 13/13, 0.772; v4: 13/13, 0.763). Runtime median ~51 ms per case,
+  deterministic. No-breakout weeks still 3/3, ex1 still 1.000.
+- Tested and rejected for v6: age as a hard filter (45/60/90 days: no
+  change at all — zero breakouts in 868 eligible games older than 60
+  days, but no old game reaches the threshold anyway), young demotion
+  under-15-days (0.761) or ×0.5 (0.743), fav floor 0.015 (0.773),
+  0.035 (0.770), 0.04 (0.758), 0.05 (0.702, 12/13 pass), viral
+  threshold 65k–80k (no change — viral lists are already full at 10, so
+  the threshold never binds there), normal threshold 74k (0.761) and
+  75k (0.768), multiplicative staying power on the projection
+  (0.707–0.763), percentile thresholds (no change to 0.90, hurts at
+  0.95), Borda rank aggregation of sustained/median/late-only rates
+  (0.751 three-way, 0.740, 0.766), joint grid over fav floor × cap ×
+  tie-break (best cell is fav 0.03 + cap 200k + the v4 tie-break).
+  The residual gap is still breakouts with no signal in the snapshot
+  (lottery launches nz 1–4 and flat games that only rise afterwards);
+  0.782 is the new measured ceiling.
 
 ## v5 changes (2026-12-05)
 
